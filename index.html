@@ -60,6 +60,18 @@ header h1 { font-size: 17px; margin: 0; flex: 1; letter-spacing: .02em; }
 .long { color: var(--long); } .short { color: var(--short); }
 .statusbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .sub { color: var(--muted); font-size: 12.5px; margin-top: 6px; }
+.mgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+.mgrid .btn { padding: 10px 6px; font-weight: 600; min-width: 0; }
+.mgrid .wide { grid-column: span 3; }
+.mgrid .half { grid-column: span 3; }
+@media (min-width: 420px) { .mgrid .half { grid-column: auto; } }
+.btn.mlong { border-color: var(--long); color: var(--long); }
+.btn.mshort { border-color: var(--short); color: var(--short); }
+.btn.mflat { border-color: var(--warn); color: var(--warn); }
+.mopts { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin-top: 10px; font-size: 13.5px; }
+.mopts input[type=number] { width: 76px; padding: 6px 8px; }
+.mopts label { display: inline-flex; align-items: center; gap: 6px; margin: 0; color: var(--ink); font-size: 13.5px; }
+.mstate { background: var(--chip); border-radius: 10px; padding: 9px 11px; font-size: 14px; }
 table { width: 100%; border-collapse: collapse; font-size: 13.5px; font-variant-numeric: tabular-nums; }
 th { text-align: left; color: var(--muted); font-weight: 600; font-size: 12px; padding: 4px 4px 6px; border-bottom: 1px solid var(--line); }
 td { padding: 6px 4px; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -160,6 +172,24 @@ details.alloc summary .muted { font-size: 12.5px; }
         <div id="syncBadge" class="badge muted" style="margin-top:6px">—</div>
       </div>
     </div>
+  </div>
+
+  <div class="card hidden" id="manualCard">
+    <h2>手動介入（只影響我的帳戶，親友照常跟策略）</h2>
+    <div class="mstate" id="mState">—</div>
+    <div class="mopts">
+      <span class="nowrap"><span class="k">口數（微台等值）</span><input id="mQty" type="number" min="1" max="50" step="1" inputmode="numeric"></span>
+      <label><input id="mAuto" type="checkbox" checked>策略下次換倉時自動恢復跟單</label>
+    </div>
+    <div class="mgrid">
+      <button class="btn mflat" type="button" data-m="flat">平倉</button>
+      <button class="btn mlong" type="button" data-m="long">轉多</button>
+      <button class="btn mshort" type="button" data-m="short">轉空</button>
+      <button class="btn half" type="button" data-m="wait_long">平倉・等策略轉多再進場</button>
+      <button class="btn half" type="button" data-m="wait_short">平倉・等策略轉空再進場</button>
+      <button class="btn primary half" type="button" data-m="follow">恢復跟單</button>
+    </div>
+    <div class="sub" id="mResult"></div>
   </div>
 
   <div class="card">
@@ -341,6 +371,7 @@ details.alloc summary .muted { font-size: 12.5px; }
     $("orders").innerHTML = my ? ordersHtml(my.recent || []) : "";
 
     // 主機專用
+    renderManual(owner, my, myAge, mtFor(owner, legs, myW));
     $("stratCard").classList.toggle("hidden", !owner);
     $("clientsCard").classList.toggle("hidden", !owner);
     if (owner) {
@@ -352,10 +383,108 @@ details.alloc summary .muted { font-size: 12.5px; }
     $("foot").textContent = "更新 " + new Date().toLocaleTimeString("zh-TW", { hour12: false }) + "｜每 10 秒自動更新";
   }
 
+  // ---------- 手動介入 ----------
+  const MNAME = { flat: "平倉", long: "轉多", short: "轉空", wait_long: "平倉・等策略轉多", wait_short: "平倉・等策略轉空", follow: "恢復跟單" };
+  const MSTAT = { pending: ["warn", "等主機電腦接收"], taken: ["warn", "執行中"], done: ["ok", "已執行"], failed: ["bad", "沒有執行"],
+                  expired: ["bad", "逾時作廢（主機電腦 60 秒內沒有接收）"], replaced: ["muted", "被下一個指令取代"] };
+  let mLast = null, mPoll = null, mReady = true;
+  function mtFor(owner, legs, w) {
+    if (!owner || !legs) return null;
+    const v = wTarget(legs, w); return Math.sign(v) * Math.floor(Math.abs(v) + 0.5);
+  }
+  const kindText = (t) => t ? `小台 ${signed(t["小台"] || 0)}、微台 ${signed(t["微台"] || 0)}` : "—";
+  function renderManual(owner, my, myAge, stratEq) {
+    $("manualCard").classList.toggle("hidden", !owner);
+    if (!owner) return;
+    const live = my && my.simulation === false;
+    const m = my ? my.manual : null;
+    let html;
+    if (!my) html = '<span class="muted">主機電腦的程式還沒回報，按鈕送出後也不會執行</span>';
+    else if (!my.enabled) html = '<span class="warn">主機電腦的 Shioaji 下單沒有啟用</span>';
+    else html = (live ? '<span class="bad">真實帳戶</span>｜' : '<span class="warn">模擬帳戶</span>｜') +
+      (m ? `<b class="warn">✋ ${esc(my.manual_text || "手動中")}</b><div class="sub">策略目標 ${kindText(my.strat_target)}｜手動自 ${esc(String(m.since || "").slice(5, 16))}</div>`
+         : `<b>跟策略中</b><div class="sub">目標 ${kindText(my.target)}</div>`) +
+      (myAge > 90 ? `<div class="sub warn">主機 ${ago(myAge)}回報，現在送指令可能不會執行</div>` : "");
+    if (!mReady) html += '<div class="sub bad">雲端還沒開啟手動介入功能：請先在 Supabase 執行 migrate_2026-11-18_manual.sql</div>';
+    $("mState").innerHTML = html;
+    const q = $("mQty");
+    if (document.activeElement !== q) q.placeholder = stratEq ? String(Math.abs(stratEq)) : "口數";
+    $("mResult").innerHTML = mLast ? mResultHtml(mLast) : "";
+  }
+  function mResultHtml(c) {
+    const st = MSTAT[c.status] || ["muted", c.status];
+    const q = c.args && c.args.qty ? ` ${c.args.qty} 口` : "";
+    return `最近指令：${esc(c.created_at ? new Date(c.created_at).toLocaleTimeString("zh-TW", { hour12: false }) : "")} ${esc(MNAME[c.cmd] || c.cmd)}${q}　<span class="${st[0]}">${esc(st[1])}</span>` +
+      (c.result ? `<div class="sub">${esc(c.result)}</div>` : "");
+  }
+  async function loadCommands() {
+    try {
+      const r = await rpc("recent_commands", { p_limit: 1 });
+      mReady = true;
+      mLast = r && r.ok && r.commands && r.commands.length ? r.commands[0] : null;
+    } catch (e) {
+      if (/recent_commands|Could not find|404/.test(e.message)) mReady = false;
+    }
+    if (lastData) render(lastData);
+    return mLast;
+  }
+  function pollCommand(id) {
+    if (mPoll) clearInterval(mPoll);
+    let n = 0;
+    mPoll = setInterval(async () => {
+      n++;
+      const c = await loadCommands();
+      if (!c || c.id !== id || ["done", "failed", "expired", "replaced"].includes(c.status) || n > 40) {
+        clearInterval(mPoll); mPoll = null; refresh();
+      }
+    }, 2000);
+  }
+  $("manualCard").addEventListener("click", async (ev) => {
+    const b = ev.target.closest("button[data-m]"); if (!b) return;
+    const cmd = b.dataset.m;
+    const my = lastData && lastData.my_status ? lastData.my_status.payload : null;
+    const live = my && my.simulation === false;
+    const legs = (lastData && lastData.private || {}).legs || null;
+    const stratEq = mtFor(true, legs, (lastData && lastData.me || {}).weights);
+    const auto = $("mAuto").checked;
+    const raw = $("mQty").value.trim();
+    let qty = null;
+    if (cmd === "long" || cmd === "short") {
+      qty = raw ? Number(raw) : Math.abs(stratEq || 0);
+      if (!Number.isInteger(qty) || qty < 1 || qty > 50) { alert("口數請填 1–50 的整數（微台等值，5 口 = 1 小台）"); return; }
+    }
+    const held = my ? my.held_by_kind : null;
+    const after = { flat: "全部平倉", wait_long: "全部平倉，等策略下一次換倉而且轉多才自動進場",
+                    wait_short: "全部平倉，等策略下一次換倉而且轉空才自動進場", follow: "回到策略部位 " + (stratEq == null ? "" : signed(stratEq) + " 口（微台等值）"),
+                    long: `做多 ${qty} 口（微台等值）`, short: `做空 ${qty} 口（微台等值）` }[cmd];
+    const tail = ["flat", "long", "short"].includes(cmd) ? (auto ? "\n策略下次換倉時自動恢復跟單。" : "\n會一直維持，直到你按「恢復跟單」。") : "";
+    const msg = `${live ? "【真實帳戶】" : "【模擬帳戶】"}${MNAME[cmd]}\n目前部位：${kindText(held)}\n執行後：${after}${tail}\n\n會用市價（範圍市價）立刻送單，非交易時段則等開盤。確定送出？`;
+    if (!confirm(msg)) return;
+    const args = { resume: auto ? "change" : "manual" };
+    if (qty) args.qty = qty;
+    document.querySelectorAll("#manualCard button[data-m]").forEach((x) => { x.disabled = true; });
+    try {
+      const r = await rpc("send_command", { p_cmd: cmd, p_args: args });
+      if (!r || !r.ok) {
+        const e = { TOO_FAST: "按太快了，請等 3 秒再試", BAD_QTY: "口數不正確", NOT_OWNER: "這個帳號不是主機", BAD_CMD: "指令不正確" }[(r || {}).error] || (r || {}).error;
+        alert("沒有送出：" + e); return;
+      }
+      $("mQty").value = "";
+      mLast = { id: r.id, cmd, args, status: "pending", created_at: new Date().toISOString() };
+      $("mResult").innerHTML = mResultHtml(mLast);
+      pollCommand(r.id);
+    } catch (e) {
+      if (/send_command|Could not find|404/.test(e.message)) { mReady = false; if (lastData) render(lastData); alert("雲端還沒開啟手動介入功能：請先在 Supabase 執行 migrate_2026-11-18_manual.sql"); }
+      else alert(e.message);
+    } finally {
+      setTimeout(() => document.querySelectorAll("#manualCard button[data-m]").forEach((x) => { x.disabled = false; }), 3000);
+    }
+  });
+
   // ---------- 策略配置 ----------
-  const KEYS = ["S1", "S2", "S3", "A", "B", "H"];
+  const KEYS = ["S1", "S2", "S3", "H"];   // 11/16 起回歸 A、B 只記錄，不再跟單
   const NAMES = { S1: "S1", S2: "S2", S3: "S3", A: "回歸A", B: "回歸B", H: "60分回歸" };
-  const LEGACY = ["S1", "S2", "S3", "A", "B"];   // 沒設定時預設開；新策略（H）沒設定時預設關
+  const LEGACY = ["S1", "S2", "S3"];   // 沒設定時預設開；新策略（H）沒設定時預設關
   const wOf = (w, k) => (w && w[k]) || { on: LEGACY.includes(k), mult: 1 };
   const wText = (w) => KEYS.map((k) => { const x = wOf(w, k); return x.on ? `${NAMES[k]}×${Number(x.mult)}` : `${NAMES[k]} 關`; }).join("　");
   const isDefault = (w) => KEYS.every((k) => { const x = wOf(w, k); return x.on && Number(x.mult) === 1; });
@@ -530,6 +659,7 @@ details.alloc summary .muted { font-size: 12.5px; }
         $("sigBadge").className = "badge bad"; $("sigBadge").textContent = msg; return;
       }
       render(d);
+      if (d.role === "owner" && !mPoll) loadCommands();
     } catch (e) {
       if (e.message === "NOAUTH") return;
       $("sigBadge").className = "badge bad"; $("sigBadge").textContent = "連線失敗";
