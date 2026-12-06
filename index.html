@@ -100,6 +100,11 @@ details.alloc summary .muted { font-size: 12.5px; }
 .wrow .leg { font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .wrow input[type=number] { width: 76px; }
 .wrow.off .wname, .wrow.off .leg { opacity: .45; }
+.nrow { display: grid; grid-template-columns: 1fr auto 76px; align-items: center; gap: 8px; background: var(--chip); border-radius: 10px; padding: 7px 10px; font-size: 14px; }
+.nrow input[type=number] { width: 76px; }
+.nrow.set { outline: 1px solid var(--warn, #d9a441); }
+.nextbox { margin-top: 10px; }
+.ddsub { font-size: 11.5px; }
 </style>
 </head>
 <body>
@@ -248,6 +253,7 @@ details.alloc summary .muted { font-size: 12.5px; }
   let fcode = store.get("gw_code");
   if (session) fcode = null;
   let timer = null, busy = false, lastData = null;
+  let myNext = null, nextReady = null;   // 12/06 下次轉向才生效的倍數（主機帳號才有）
 
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const num = (v, d = 0) => (v === null || v === undefined || v === "" || isNaN(v)) ? "—" : Number(v).toLocaleString("zh-TW", { maximumFractionDigits: d, minimumFractionDigits: d });
@@ -498,12 +504,30 @@ details.alloc summary .muted { font-size: 12.5px; }
         <span class="wname">${NAMES[k]}</span><span class="leg muted">${lg == null ? "" : "目前 " + signed(lg)}</span>
         <input type="number" data-k="${k}" data-f="mult" min="0" max="5" step="0.1" value="${Number(x.mult)}"></label>`;
     }).join("");
-    return `<details class="alloc" data-scope="${esc(scope)}"><summary>${esc(title)}：<span class="muted">${isDefault(w) ? "全部開、各 ×1（同主組合）" : esc(wText(w))}</span></summary>
+    const nx = scope === "me" ? (myNext || {}) : {};
+    const nxText = Object.keys(nx).length ? "｜⏭ 下次轉向 " + KEYS.filter((k) => k in nx).map((k) => `${NAMES[k]}→×${nx[k]}`).join("、") : "";
+    return `<details class="alloc" data-scope="${esc(scope)}"><summary>${esc(title)}：<span class="muted">${isDefault(w) ? "全部開、各 ×1（同主組合）" : esc(wText(w))}</span>${nxText ? `<span class="warn" style="font-size:12.5px">${esc(nxText)}</span>` : ""}</summary>
       <div class="sub">勾選＝跟這個策略；數字＝這個策略的倍數（0–5，1 = 主組合的口數）。</div>
       <div class="wgrid">${rows}</div>
       <div class="actions"><button class="btn primary small" type="button" data-act="weights">儲存配置</button>
         <button class="btn small" type="button" data-act="wreset">全部恢復 ×1</button>
-        <span class="k" data-prev>${legs ? "試算 1 倍目標 " + sgn1(wTarget(legs, w)) : ""}</span></div></details>`;
+        <span class="k" data-prev>${legs ? "試算 1 倍目標 " + sgn1(wTarget(legs, w)) : ""}</span></div>
+      ${scope === "me" ? nextHtml(w, legs) : ""}</details>`;
+  }
+  // 12/06 下次轉向才生效：例如 S1 現在 ×0.2，填 0.4 → 等 S1 下一次翻多／翻空時才換成 ×0.4（之前的部位不動）
+  function nextHtml(w, legs) {
+    if (nextReady === false) return `<div class="sub nextbox">「下次轉向才加碼」需要先在 Supabase 執行 migrate_2026-12-06_next_weights.sql。</div>`;
+    const nx = myNext || {};
+    const rows = KEYS.map((k) => {
+      const x = wOf(w, k); const lg = legs ? (legs[k] ?? 0) : null; const has = k in nx;
+      return `<div class="nrow ${has ? "set" : ""}"><span><b>${NAMES[k]}</b> <span class="muted" style="font-size:12.5px">現在 ×${Number(x.mult)}${lg == null ? "" : "｜" + (lg > 0 ? "多" : lg < 0 ? "空" : "空手")}</span></span>
+        <span class="muted" style="font-size:12.5px">下次轉向 →</span>
+        <input type="number" data-nk="${k}" min="0" max="5" step="0.1" placeholder="不變" value="${has ? nx[k] : ""}"></div>`;
+    }).join("");
+    return `<div class="nextbox"><div class="sub"><b>下次轉向才生效</b>：該策略下一次翻多／翻空（60 分回歸是下一次進出場）那一刻才換成新倍數，換之前的部位不動。空白＝不變。生效後會自動改成正式配置並通知 Telegram。</div>
+      <div class="wgrid">${rows}</div>
+      <div class="actions"><button class="btn primary small" type="button" data-act="next">設定下次轉向</button>
+        <button class="btn small" type="button" data-act="nclear">全部取消</button></div></div>`;
   }
   function readAlloc(box) {
     const w = {};
@@ -549,7 +573,23 @@ details.alloc summary .muted { font-size: 12.5px; }
         return `<tr><td>${esc(name)}</td><td>${dir(pos)}</td><td class="r">${num(s.ep)}</td>
           <td class="r ${cls(s.unreal)}">${s.unreal == null ? "—" : signed(s.unreal)}</td>
           <td class="r">${num(s.loss)}/${num(s.win)}</td><td class="r ${cls(s.pts)}">${signed(s.pts)}</td></tr>`;
-      }).join("") + "</table>";
+      }).join("") + "</table>" + ddHtml(list);
+  }
+  // 12/06 各策略回撤（1 口點數、含未平倉）：目前回撤從最近一次權益新高起算，創新高就歸零
+  function ddHtml(list) {
+    const rows = list.filter((s) => !s.light && s.mtm_mdd != null);
+    if (!rows.length) return "";
+    const t = (x) => x ? esc(String(x).slice(5, 16)) : "";
+    const d = (x) => x ? esc(String(x).slice(5, 10)) : "";
+    return `<table style="margin-top:12px"><tr><th>回撤（點）</th><th class="r">目前</th><th class="r">歷史最大</th></tr>` +
+      rows.map((s) => {
+        const pct = s.mtm_mdd ? Math.round(Math.abs(s.pts_dd || 0) / Math.abs(s.mtm_mdd) * 100) : 0;
+        const cur = (s.pts_dd || 0) < 0
+          ? `<span class="short">${num(s.pts_dd)}</span><div class="muted ddsub">${pct}%${s.dd_peak_t ? "｜高點 " + t(s.dd_peak_t) : ""}</div>`
+          : `<span class="long">在高點</span>`;
+        return `<tr><td>${esc(s.title || s.name || s.key)}</td><td class="r">${cur}</td>
+          <td class="r">${num(s.mtm_mdd)}${s.mdd_t ? `<div class="muted ddsub">${d(s.mdd_from_t) || "?"}→${d(s.mdd_t)}</div>` : ""}</td></tr>`;
+      }).join("") + `</table><div class="muted ddsub" style="margin-top:4px">1 口點數、含未平倉；目前回撤從最近一次權益新高起算，創新高就歸零。%＝目前回撤占歷史最大的比例。</div>`;
   }
   function combosHtml(list) {
     return list.map((c) => `<div class="row"><span class="k">${esc(c.name)}${c.main ? "（主）" : ""}</span>
@@ -616,6 +656,33 @@ details.alloc summary .muted { font-size: 12.5px; }
     } catch (e) { alert(e.message); } finally { b.disabled = false; }
   }, true);
 
+  document.addEventListener("click", async (ev) => {
+    const b = ev.target.closest("button[data-act=next], button[data-act=nclear]"); if (!b) return;
+    ev.stopPropagation();
+    const box = b.closest("details.alloc");
+    const nx = {};
+    if (b.dataset.act === "next") {
+      for (const inp of box.querySelectorAll("input[data-nk]")) {
+        const v = inp.value.trim(); if (v === "") continue;
+        let m = parseFloat(v); if (isNaN(m)) { alert(`${NAMES[inp.dataset.nk]} 的倍數不是數字`); return; }
+        nx[inp.dataset.nk] = Math.min(5, Math.max(0, m));
+      }
+      const w = (lastData && lastData.me || {}).weights;
+      const txt = Object.keys(nx).map((k) => `${NAMES[k]} ×${Number(wOf(w, k).mult)} → ×${nx[k]}`).join("\n");
+      if (!txt) { alert("沒有填任何倍數（要取消請按「全部取消」）"); return; }
+      if (!confirm("下次轉向時改成：\n" + txt + "\n\n換之前的部位不動，確定？")) return;
+    } else if (!confirm("取消所有『下次轉向』的倍數？")) return;
+    b.disabled = true;
+    try {
+      const r = await rpc("set_my_next_weights", { p_next: nx });
+      if (!r || !r.ok) { alert("沒有成功：" + ((r && r.error) || "")); return; }
+      myNext = r.next || {};
+      box.open = false; if (document.activeElement) document.activeElement.blur();
+      await refresh();
+    } catch (e) { alert(/set_my_next_weights|Could not find/.test(e.message) ? "雲端還沒執行 migrate_2026-12-06_next_weights.sql" : e.message); }
+    finally { b.disabled = false; }
+  }, true);
+
   // ---------- 主機操作 ----------
   $("clients").addEventListener("click", async (ev) => {
     const b = ev.target.closest("button[data-act]");
@@ -657,6 +724,12 @@ details.alloc summary .muted { font-size: 12.5px; }
       if (!d || !d.ok) {
         const msg = { DISABLED: "你的授權已被停用", NOT_OWNER: "這個帳號不是主機", BAD_CODE: "邀請碼不正確" }[(d || {}).error] || (d || {}).error || "讀取失敗";
         $("sigBadge").className = "badge bad"; $("sigBadge").textContent = msg; return;
+      }
+      if (d.role === "owner") {
+        try {
+          const c = await rpc("get_owner_config");
+          if (c && c.ok) { nextReady = "next" in c; myNext = c.next || {}; }
+        } catch (e) { nextReady = false; }
       }
       render(d);
       if (d.role === "owner" && !mPoll) loadCommands();
