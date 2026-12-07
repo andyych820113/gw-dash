@@ -381,7 +381,7 @@ details.alloc summary .muted { font-size: 12.5px; }
     $("stratCard").classList.toggle("hidden", !owner);
     $("clientsCard").classList.toggle("hidden", !owner);
     if (owner) {
-      $("strats").innerHTML = stratsHtml((d.private || {}).strategies || []);
+      $("strats").innerHTML = stratsHtml((d.private || {}).strategies || [], (d.private || {}).combos || []);
       $("combos").innerHTML = combosHtml((d.private || {}).combos || []);
       if (!editing("clients")) $("clients").innerHTML = clientsHtml(d.clients || [], now, legs);
     }
@@ -564,7 +564,7 @@ details.alloc summary .muted { font-size: 12.5px; }
         <td class="r ${cls(r.qty)}">${signed(r.qty)}</td><td class="r">${num(r.filled)}</td><td class="r">${num(r.avg, 0)}</td>
         <td class="r">${r.slip == null ? "—" : signed(r.slip, 0)}</td></tr>`).join("") + "</table>";
   }
-  function stratsHtml(list) {
+  function stratsHtml(list, combos) {
     if (!list.length) return '<div class="muted">尚無資料</div>';
     return `<table><tr><th>策略</th><th>方向</th><th class="r">進場</th><th class="r">未實現</th><th class="r">連輸/贏</th><th class="r">累計點</th></tr>` +
       list.map((s) => {
@@ -573,27 +573,30 @@ details.alloc summary .muted { font-size: 12.5px; }
         return `<tr><td>${esc(name)}</td><td>${dir(pos)}</td><td class="r">${num(s.ep)}</td>
           <td class="r ${cls(s.unreal)}">${s.unreal == null ? "—" : signed(s.unreal)}</td>
           <td class="r">${num(s.loss)}/${num(s.win)}</td><td class="r ${cls(s.pts)}">${signed(s.pts)}</td></tr>`;
-      }).join("") + "</table>" + ddHtml(list);
+      }).join("") + "</table>" + ddHtml(list, combos);
   }
   // 12/06 各策略回撤（1 口點數、含未平倉）：目前回撤從最近一次權益新高起算，創新高就歸零
-  function ddHtml(list) {
-    const rows = list.filter((s) => !s.light && s.mtm_mdd != null);
-    if (!rows.length) return "";
+  // 12/07 各策略回撤只算已平倉（1 口點數，不含未平倉）：目前回撤從最近一次平倉創新高起算，創新高就歸零
+  function ddHtml(list, combos) {
+    const rows = list.filter((s) => !s.light && s.closed_dd != null);
+    const m = (combos || []).find((c) => c.main && c.closed_dd != null);
+    if (!rows.length && !m) return "";
     const t = (x) => x ? esc(String(x).slice(5, 16)) : "";
     const d = (x) => x ? esc(String(x).slice(5, 10)) : "";
-    return `<table style="margin-top:12px"><tr><th>回撤（點）</th><th class="r">目前</th><th class="r">歷史最大</th></tr>` +
-      rows.map((s) => {
-        const pct = s.mtm_mdd ? Math.round(Math.abs(s.pts_dd || 0) / Math.abs(s.mtm_mdd) * 100) : 0;
-        const cur = (s.pts_dd || 0) < 0
-          ? `<span class="short">${num(s.pts_dd)}</span><div class="muted ddsub">${pct}%${s.dd_peak_t ? "｜高點 " + t(s.dd_peak_t) : ""}</div>`
-          : `<span class="long">在高點</span>`;
-        return `<tr><td>${esc(s.title || s.name || s.key)}</td><td class="r">${cur}</td>
-          <td class="r">${num(s.mtm_mdd)}${s.mdd_t ? `<div class="muted ddsub">${d(s.mdd_from_t) || "?"}→${d(s.mdd_t)}</div>` : ""}</td></tr>`;
-      }).join("") + `</table><div class="muted ddsub" style="margin-top:4px">1 口點數、含未平倉；目前回撤從最近一次權益新高起算，創新高就歸零。%＝目前回撤占歷史最大的比例。</div>`;
+    const cur = (dd, mx, pk) => (dd || 0) < 0
+      ? `<span class="short">${num(dd)}</span><div class="muted ddsub">${mx ? Math.round(Math.abs(dd) / Math.abs(mx) * 100) : 0}%｜${pk ? "高點 " + t(pk) : "從開始"}</div>`
+      : `<span class="long">在高點</span>`;
+    const hist = (mx, a, b) => `${num(mx)}${b ? `<div class="muted ddsub">${d(a) || "開始"}→${d(b)}</div>` : ""}`;
+    return `<table style="margin-top:12px"><tr><th>已平倉回撤（點）</th><th class="r">目前</th><th class="r">歷史最大</th></tr>` +
+      rows.map((s) => `<tr><td>${esc(s.title || s.name || s.key)}</td><td class="r">${cur(s.closed_dd, s.pts_mdd, s.dd_peak_t)}</td>
+          <td class="r">${hist(s.pts_mdd, s.mdd_from_t, s.mdd_t)}</td></tr>`).join("") +
+      (m ? `<tr><td>主組合<div class="muted ddsub">依口數・微台點×口</div></td><td class="r">${cur(m.closed_dd, m.closed_mdd, m.closed_peak_t)}</td>
+          <td class="r">${hist(m.closed_mdd, m.closed_mdd_from_t, m.closed_mdd_t)}</td></tr>` : "") +
+      `</table><div class="muted ddsub" style="margin-top:4px">只算已平倉、不含未平倉；策略是 1 口點數，主組合是依各策略口數（微台點×口，×10＝NT$）。目前回撤從最近一次平倉創新高起算，創新高就歸零。%＝占歷史最大的比例。</div>`;
   }
   function combosHtml(list) {
     return list.map((c) => `<div class="row"><span class="k">${esc(c.name)}${c.main ? "（主）" : ""}</span>
-      <span class="v"><span class="${cls(c.pnl)}">NT$${signed(c.pnl)}</span><span class="muted" style="font-size:12.5px">｜回檔 ${num(c.dd)}</span></span></div>`).join("");
+      <span class="v"><span class="${cls(c.pnl)}">NT$${signed(c.pnl)}</span><span class="muted" style="font-size:12.5px">｜已平倉回檔 ${num((c.closed_dd || 0) * 10)}</span></span></div>`).join("");
   }
   function clientsHtml(list, now, legs) {
     const fl = list;
