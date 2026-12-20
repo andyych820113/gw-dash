@@ -197,6 +197,17 @@ details.alloc summary .muted { font-size: 12.5px; }
     <div class="sub" id="mResult"></div>
   </div>
 
+  <div class="card hidden" id="fCmdCard">
+    <h2>一鍵出清／恢復跟單（你電腦上的跟單程式執行）</h2>
+    <div class="mstate" id="fState">—</div>
+    <div class="mopts"><label><input id="fAuto" type="checkbox">出清後，主機下次換倉時自動恢復跟單</label></div>
+    <div class="mgrid">
+      <button class="btn mflat half" type="button" data-f="flat">一鍵出清</button>
+      <button class="btn primary half" type="button" data-f="follow">恢復跟單</button>
+    </div>
+    <div class="sub" id="fResult"></div>
+  </div>
+
   <div class="card">
     <h2>我的帳戶</h2>
     <div id="acct"></div>
@@ -351,10 +362,12 @@ details.alloc summary .muted { font-size: 12.5px; }
       if (!editing("myAlloc")) $("myAlloc").innerHTML = allocHtml("me", myW, legs, "我的策略配置");
     } else {
       const m = my && my.multiplier != null ? my.multiplier : null;
-      const tgt = my ? my.target_tmf : null;
+      const man = my && my.manual;
+      const tgt = !my ? null : man ? ((my.target || {})["微台"] || 0) : my.target_tmf;
       $("tgtTitle").textContent = "我的目標（微台）";
       $("myTarget").innerHTML = `<span class="${cls(tgt)}">${signed(tgt)}</span>`;
-      $("tgtCalc").textContent = t1 == null ? "" : `主機 ${signed(t1)}（依我的策略配置）× 倍數 ${m == null ? "—" : m}`;
+      $("tgtCalc").textContent = t1 == null ? "" : (man ? `已出清｜恢復跟單後 ${signed(my.target_tmf)}（主機 ${signed(t1)} × 倍數 ${m == null ? "—" : m}）`
+        : `主機 ${signed(t1)}（依我的策略配置）× 倍數 ${m == null ? "—" : m}`);
       $("myAlloc").innerHTML = myW && !isDefault(myW) ? `<div class="sub" style="margin-top:8px">策略配置（主機設定）：${esc(wText(myW))}</div>` : "";
     }
     if (my) {
@@ -378,6 +391,7 @@ details.alloc summary .muted { font-size: 12.5px; }
 
     // 主機專用
     renderManual(owner, my, myAge, mtFor(owner, legs, myW));
+    renderFCmd(owner, my, myAge, d);
     $("stratCard").classList.toggle("hidden", !owner);
     $("clientsCard").classList.toggle("hidden", !owner);
     if (owner) {
@@ -487,6 +501,62 @@ details.alloc summary .muted { font-size: 12.5px; }
     }
   });
 
+  // ---------- 跟單損益（親友程式從開始使用起算，只算跟單程式下的單） ----------
+  function pnlText(q) {
+    return `<span class="${cls(q.net)}">NT$${signed(q.net)}</span><span class="muted" style="font-size:12.5px">（已實現 ${signed(q.realized)}、未實現 ${signed(q.unrealized)}，已扣稅與估計手續費）</span>`;
+  }
+
+  // ---------- 親友：一鍵出清／恢復跟單 ----------
+  const FNAME = { flat: "一鍵出清", follow: "恢復跟單" };
+  let fReady = true, fPoll = null;
+  function fCmdStatus(d) {
+    const c = d.command; if (!c) return null;
+    const r = d.command_result && d.command_result.id === c.id ? d.command_result : null;
+    const age = (ts(d.server_time) - ts(c.at)) / 1000;
+    const st = r ? (r.ok ? ["ok", "已執行"] : ["bad", "沒有執行"]) : age > 60 ? ["bad", "逾時作廢（電腦 60 秒內沒有接收，請確認跟單程式開著）"] : ["warn", "等電腦接收…"];
+    return `最近指令：${esc(new Date(c.at).toLocaleTimeString("zh-TW", { hour12: false }))} ${FNAME[c.cmd] || c.cmd}　<span class="${st[0]}">${st[1]}</span>` +
+      (r && r.result ? `<div class="sub">${esc(r.result)}</div>` : "");
+  }
+  function renderFCmd(owner, my, myAge, d) {
+    $("fCmdCard").classList.toggle("hidden", owner);
+    if (owner) return;
+    const m = my ? my.manual : null;
+    let html;
+    if (!my) html = '<span class="muted">還沒收到你電腦上跟單程式的回報，送出的指令要等程式開著才會執行</span>';
+    else html = (my.simulation === false ? '<span class="bad">真實帳戶</span>｜' : '<span class="warn">模擬帳戶</span>｜') +
+      (m ? `<b class="warn">${m.mode === "flat" ? "已出清（空手）" : esc(my.manual_text || "手動中")}</b><div class="sub">${esc(my.manual_text || "")}</div>`
+         : my.paused ? '<b class="warn">已暫停下單</b>' : "<b>跟單中</b>") +
+      (myAge > 90 ? `<div class="sub warn">跟單程式 ${ago(myAge)}回報，現在送指令可能不會執行</div>` : "");
+    if (!fReady) html += '<div class="sub bad">主機還沒開啟這個功能（雲端需要更新）</div>';
+    $("fState").innerHTML = html;
+    $("fResult").innerHTML = fCmdStatus(d) || "";
+  }
+  $("fCmdCard").addEventListener("click", async (ev) => {
+    const b = ev.target.closest("button[data-f]"); if (!b || !fcode) return;
+    const cmd = b.dataset.f;
+    const my = lastData && lastData.my_status ? lastData.my_status.payload : null;
+    const auto = $("fAuto").checked;
+    const hk = (my && my.held_by_kind) || {};
+    const msg = cmd === "flat"
+      ? `一鍵出清：把跟單程式的部位全部平倉（目前微台 ${signed(hk["微台"] || 0)}）。\n${auto ? "主機下次換倉時會自動恢復跟單。" : "之後維持空手，直到你按「恢復跟單」。"}\n\n電腦上的跟單程式要開著才會執行（60 秒內）。確定？`
+      : "恢復跟單：電腦上的程式會馬上把部位調回主機目前部位 × 你的倍數。\n\n確定？";
+    if (!confirm(msg)) return;
+    document.querySelectorAll("#fCmdCard button[data-f]").forEach((x) => { x.disabled = true; });
+    try {
+      const r = await rpcAnon("f_command", { p_code: fcode, p_cmd: cmd, p_resume: auto ? "change" : "manual" });
+      if (!r || !r.ok) { alert("沒有送出：" + ({ TOO_FAST: "按太快了，請等 3 秒再試", DISABLED: "你的授權已被停用", BAD_CODE: "邀請碼不正確" }[(r || {}).error] || (r || {}).error)); return; }
+      if (fPoll) clearInterval(fPoll);
+      let n = 0;
+      fPoll = setInterval(() => { n++; refresh(); if (n >= 35 || (lastData && lastData.command_result && lastData.command_result.id === r.command.id)) { clearInterval(fPoll); fPoll = null; } }, 2000);
+      refresh();
+    } catch (e) {
+      if (/f_command|Could not find|404/.test(e.message)) { fReady = false; if (lastData) render(lastData); alert("主機還沒開啟這個功能（雲端需要更新）"); }
+      else alert(e.message);
+    } finally {
+      setTimeout(() => document.querySelectorAll("#fCmdCard button[data-f]").forEach((x) => { x.disabled = false; }), 3000);
+    }
+  });
+
   // ---------- 策略配置 ----------
   const KEYS = ["S1", "S2", "S3", "H"];   // 11/16 起回歸 A、B 只記錄，不再跟單
   const NAMES = { S1: "S1", S2: "S2", S3: "S3", A: "回歸A", B: "回歸B", H: "60分回歸" };
@@ -553,6 +623,7 @@ details.alloc summary .muted { font-size: 12.5px; }
       ["本月已實現", plm.pnl != null ? `<span class="${cls(plm.pnl)}">NT$${signed(plm.pnl)}</span>` : "—"],
       ["近月合約", esc(Object.values(p.near || {}).join("、") || "—")],
     ];
+    if (p.pnl) rows.splice(2, 0, ["跟單損益<div class=\"muted ddsub\">從 " + esc(String(p.pnl.since || "").slice(0, 10)) + " 起，只算跟單程式的單</div>", pnlText(p.pnl)]);
     if (p.alerts && p.alerts.length) rows.push(["警示", '<span class="bad">' + esc(p.alerts.join("、")) + "</span>"]);
     if (p.account_error) rows.push(["帳務查詢", '<span class="warn">' + esc(p.account_error) + "</span>"]);
     return rows.map(([k, v]) => `<div class="row"><span class="k">${k}</span><span class="v">${v}</span></div>`).join("");
@@ -601,16 +672,26 @@ details.alloc summary .muted { font-size: 12.5px; }
   function clientsHtml(list, now, legs) {
     const fl = list;
     if (!fl.length) return '<div class="muted">還沒有親友。輸入名字按「新增親友」，把產生的邀請碼傳給他。</div>';
-    return fl.map((c) => {
+    const tot = { live: [0, 0], sim: [0, 0] };
+    fl.forEach((c) => { const q = (c.status || {}).pnl; if (q && q.net != null) { const t = tot[q.mode === "live" ? "live" : "sim"]; t[0] += q.net; t[1]++; } });
+    const sum = (tot.live[1] || tot.sim[1]) ? `<div class="row" style="padding-top:0"><span class="k">親友跟單損益合計</span><span class="v">` +
+      (tot.live[1] ? `真實 ${tot.live[1]} 人 <span class="${cls(tot.live[0])}">NT$${signed(tot.live[0])}</span>` : "") +
+      (tot.live[1] && tot.sim[1] ? "｜" : "") + (tot.sim[1] ? `模擬 ${tot.sim[1]} 人 <span class="${cls(tot.sim[0])}">NT$${signed(tot.sim[0])}</span>` : "") + "</span></div>" : "";
+    return sum + fl.map((c) => {
       const p = c.status || {};
       const age = c.status_at ? (now - ts(c.status_at)) / 1000 : null;
       const hk = p.held_by_kind || {};
       const online = age != null && age < 90;
-      const state = !c.enabled ? ["bad", "已停用"] : c.paused ? ["warn", "主機暫停"] : !online ? ["warn", c.status_at ? "離線" : "未啟動"] : p.in_sync ? ["ok", "一致"] : ["warn", "調整中"];
+      const state = !c.enabled ? ["bad", "已停用"] : c.paused ? ["warn", "主機暫停"] : !online ? ["warn", c.status_at ? "離線" : "未啟動"]
+        : p.manual ? ["warn", p.manual.mode === "flat" ? "已出清" : "手動中"] : p.in_sync ? ["ok", "一致"] : ["warn", "調整中"];
+      const pnlRow = p.pnl ? `${pnlText(p.pnl)}<div class="muted ddsub">${p.pnl.mode === "live" ? "真實" : "模擬"}｜${esc(String(p.pnl.since || "").slice(0, 10))} 起｜成交 ${num(p.pnl.fills)} 筆</div>`
+        : p.share_ok === false ? '<span class="muted">對方尚未同意分享帳務</span>' : c.status_at ? '<span class="muted">舊版程式（請更新）</span>' : "—";
       return `<div class="client" data-uid="${esc(c.id)}" data-name="${esc(c.name)}">
         <div class="row" style="padding-top:0"><span class="name">${esc(c.name)} <span class="muted" style="font-weight:400; font-size:12px">…${esc(c.code_hint || "")}</span></span><span class="badge ${state[0]}">${state[1]}</span></div>
         <div class="row"><span class="k">目標／實際（微台）</span><span class="v"><span class="${cls(p.target_tmf)}">${signed(p.target_tmf)}</span> ／ <span class="${cls(hk["微台"] || 0)}">${signed(hk["微台"] || 0)}</span></span></div>
         <div class="row"><span class="k">倍數（上限）</span><span class="v">${p.multiplier == null ? "—" : p.multiplier}（${c.max_multiplier}）</span></div>
+        <div class="row"><span class="k">跟單損益</span><span class="v">${pnlRow}</span></div>
+        ${p.manual ? `<div class="row"><span class="k">狀態</span><span class="v warn">${esc(p.manual_text || "")}</span></div>` : ""}
         <div class="row"><span class="k">環境／權益數</span><span class="v">${p.simulation === false ? '<span class="bad">真實</span>' : p.simulation ? "模擬" : "—"}／${p.margin && p.margin.equity != null ? "NT$" + num(p.margin.equity) : "—"}</span></div>
         <div class="row"><span class="k">最後回報</span><span class="v">${age == null ? "—" : ago(age)}${c.machine_bound ? "" : '<span class="muted">（未綁定電腦）</span>'}</span></div>
         <div class="actions">
